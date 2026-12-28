@@ -115,6 +115,22 @@ static long threads(void *(*f)(void *), long n) {
     return per_thread * THREADS * 2;
 }
 
+static long peak_resident(void) {
+#ifdef __APPLE__
+    struct rusage u;
+    getrusage(RUSAGE_SELF, &u);
+    return (long)u.ru_maxrss / 1024;
+#else
+    /* Not ru_maxrss: Linux carries that over from the process that started this one, and the figure was that of the Python script. */
+    char line[256];
+    long kib = 0;
+    FILE *f = fopen("/proc/self/status", "r");
+    while (f && fgets(line, sizeof line, f)) if (sscanf(line, "VmHWM: %ld", &kib) == 1) break;
+    if (f) fclose(f);
+    return kib;
+#endif
+}
+
 int main(int argc, char **argv) {
     const char *w = argc > 1 ? argv[1] : "";
     double scale = argc > 2 ? atof(argv[2]) : 1, start = now();
@@ -128,11 +144,6 @@ int main(int argc, char **argv) {
     else if (!strcmp(w, "handoff-4t")) ops = threads(swap_thread, (long)(12e6 * scale));
     else return fprintf(stderr, "bench pairs|mixed|trees|growing|large|mixed-4t|handoff-4t [scale]\n"), 2;
     double took = now() - start;
-    struct rusage u;
-    getrusage(RUSAGE_SELF, &u);
-#ifdef __APPLE__
-    u.ru_maxrss /= 1024;
-#endif
-    printf("%.0f %ld\n", (double)ops / took, (long)u.ru_maxrss);
+    printf("%.0f %ld\n", (double)ops / took, peak_resident());
     return 0;
 }

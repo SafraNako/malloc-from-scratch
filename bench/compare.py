@@ -40,7 +40,7 @@ def main():
     print("| workload | " + " | ".join(libs) + " |")
     print("|---|" + "---:|" * len(libs))
     for w in WORKLOADS:
-        print("| %s | %s |" % (w, " | ".join("%.1f (%.0f)" % best[w, n] for n in libs)))
+        print("| %s | %s |" % (w, " | ".join("%s (%.1f)" % ("%.0f" % best[w, n][0] if best[w, n][0] >= 100 else "%.3g" % best[w, n][0], best[w, n][1]) for n in libs)))
 
 
 if __name__ == "__main__":

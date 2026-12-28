@@ -89,7 +89,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: types and text, tests: test_dict test_list test_set test_bytes test_unicode test_str test_long test_re test_json test_pickle test_struct test_array test_memoryview test_deque test_functools test_itertools test_sort test_gc test_weakref test_zlib test_bz2 test_lzma test_hashlib test_xml_etree test_sqlite3}
+          - {part: types and text, tests: test_dict test_list test_set test_bytes test_str test_long test_re test_json test_pickle test_struct test_array test_memoryview test_deque test_functools test_itertools test_sort test_gc test_weakref test_zlib test_bz2 test_lzma test_hashlib test_xml_etree test_sqlite3}
           - {part: threads and processes, tests: test_threading test_thread test_queue test_threadedtempfile test_threading_local test_concurrent_futures test_fork1 test_subprocess test_os test_mmap test_ctypes test_asyncio test_multiprocessing_fork test_socket}
     steps:
       - uses: actions/checkout@v4

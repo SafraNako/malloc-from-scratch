@@ -86,7 +86,7 @@ typedef struct segment {
     span_t pages[SEG_PAGES];
 } segment_t;
 
-#define HUGE_HEAD offsetof(segment_t, pages)
+_Static_assert(sizeof(void *) == 8, "a 64-bit system is needed: the map of segments covers 48-bit addresses");
 #define HEADER_PAGES ((unsigned)((sizeof(segment_t) + PAGE - 1) >> PAGE_SHIFT))
 #define USABLE_PAGES (SEG_PAGES - HEADER_PAGES)
 
