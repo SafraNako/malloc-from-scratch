@@ -41,6 +41,21 @@ static void threads_that_end_leave_nothing_but_what_they_did_not_free(void) {
     HEAP_OK();
 }
 
+static void *allocates_once(void *arg) {
+    km_free(km_malloc(100));
+    return arg;
+}
+static void the_cache_of_a_dead_thread_is_used_again(void) {
+    size_t before = 0;
+    for (int i = 0; i < 400; i++) {
+        pthread_t t;
+        CHECK(pthread_create(&t, NULL, allocates_once, NULL) == 0);
+        pthread_join(t, NULL);
+        if (i == 5) before = km_stats().mapped;
+    }
+    CHECK(km_stats().mapped == before);                    /* not one page more for 394 more threads */
+}
+
 static pthread_key_t late_key;
 static atomic_int late_calls;
 static void allocates_while_dying(void *arg) {
@@ -109,6 +124,7 @@ static void a_child_forked_amid_the_traffic_can_allocate(void) {
 
 int main(void) {
     RUN(threads_that_end_leave_nothing_but_what_they_did_not_free);
+    RUN(the_cache_of_a_dead_thread_is_used_again);
     RUN(destructors_may_still_allocate);
 #ifndef TSAN
     RUN(a_child_forked_amid_the_traffic_can_allocate);

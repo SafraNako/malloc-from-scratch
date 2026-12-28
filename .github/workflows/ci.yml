@@ -1,0 +1,117 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, ${{ matrix.cc }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, cc: gcc}
+          - {os: ubuntu-24.04, cc: clang}
+          - {os: ubuntu-24.04-arm, cc: gcc}
+          - {os: macos-15, cc: clang}
+    env:
+      CC: ${{ matrix.cc }}
+      CFLAGS: -Werror
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+      - run: make check
+      - name: More seeds, more threads
+        run: printf '%s\n' 2 3 4 5 6 7 8 9 | xargs -P 4 -I{} ./build/test_fuzz {} 300000 8
+
+  musl:
+    name: Alpine (musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: alpine:3.22
+    steps:
+      - run: apk add --no-cache build-base python3 linux-headers
+      - uses: actions/checkout@v4
+      - run: make && make check
+      - run: python3 tests/preload.py build/libkmalloc.so python
+
+  sanitizers:
+    name: ${{ matrix.sanitizer }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [asan, ubsan, tsan]
+    env:
+      CC: clang
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - run: make check-${{ matrix.sanitizer }}
+      - run: printf '%s\n' 2 3 4 5 | xargs -P 4 -I{} ./build/${{ matrix.sanitizer }}/test_fuzz {} 100000 8
+
+  mutants:
+    name: Do the tests notice bugs?
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/mutants.py
+
+  programs:
+    name: Real programs behave the same
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      KMALLOC_REQUIRE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get update -q && sudo apt-get install -qy sqlite3 jq ruby xz-utils
+      - run: make
+      - run: python3 tests/preload.py build/libkmalloc.so
+
+  cpython:
+    name: CPython's own tests (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {part: types and text, tests: test_dict test_list test_set test_bytes test_unicode test_str test_long test_re test_json test_pickle test_struct test_array test_memoryview test_deque test_functools test_itertools test_sort test_gc test_weakref test_zlib test_bz2 test_lzma test_hashlib test_xml_etree test_sqlite3}
+          - {part: threads and processes, tests: test_threading test_thread test_queue test_threadedtempfile test_threading_local test_concurrent_futures test_fork1 test_subprocess test_os test_mmap test_ctypes test_asyncio test_multiprocessing_fork test_socket}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: make
+      - name: The tests pass on this allocator, with every Python object coming from malloc
+        env:
+          PYTHONMALLOC: malloc
+          KMALLOC_STATS: ${{ github.workspace }}/stats.txt
+        run: |
+          LD_PRELOAD=$PWD/build/libkmalloc.so python -m test -j4 --timeout 600 ${{ matrix.tests }}
+      - name: The library was really in use
+        run: wc -l stats.txt && sort -t'(' -k2 stats.txt | tail -2
+
+  benchmark:
+    name: Benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -qy libjemalloc2 libmimalloc2.0 libtcmalloc-minimal4
+      - run: make bench | tee bench.md
+      - run: cat bench.md >> "$GITHUB_STEP_SUMMARY"

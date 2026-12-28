@@ -130,6 +130,29 @@ static void a_large_block_grows_and_shrinks_in_place(void) {
     HEAP_OK();
 }
 
+static void a_huge_block_grows_and_shrinks_without_losing_a_byte(void) {
+    static const size_t STEPS[] = {2, 3, 9, 8, 30, 31, 5, 64, 2, 17};
+    unsigned char *p = km_malloc(2 * MB);
+    size_t size = 2 * MB;
+    void *in_the_way[10];
+    for (size_t k = 0; k < size; k += 1021) p[k] = (unsigned char)(k / 1021);
+    for (int i = 0; i < 10; i++) {
+        size_t to = STEPS[i] * MB + (size_t)i * 5000, keep = to < size ? to : size;
+        p = km_realloc(p, to);
+        CHECK(p && km_usable_size(p) >= to && km_stats().huge == 1 + (size_t)i);
+        for (size_t k = 0; k < keep; k += 1021) if (p[k] != (unsigned char)(k / 1021)) CHECK(!"contents lost");
+        for (size_t k = 0; k < to; k += 1021) p[k] = (unsigned char)(k / 1021);
+        size = to;
+        in_the_way[i] = km_malloc(2 * MB);               /* so that the next growth finds its way blocked, sometimes */
+        CHECK(in_the_way[i]);
+        HEAP_OK();
+    }
+    for (int i = 0; i < 10; i++) km_free(in_the_way[i]);
+    km_free(p);
+    CHECK(km_stats().huge == 0);
+    HEAP_OK();
+}
+
 static void every_alignment_is_honoured(void) {
     for (size_t align = 1; align <= 16 * MB; align *= 2)
         for (size_t i = 0; i < NSIZES; i++) {
@@ -178,6 +201,24 @@ static void memory_goes_back_to_the_system(void) {
     CHECK(km_stats().huge == 0 && km_stats().mapped <= before + 8 * MB);
     km_trim();
     CHECK(km_stats().pages_dirty == 0);
+}
+
+static void a_free_span_joined_to_a_used_one_is_not_taken_for_zero(void) {
+    /* To align the block, untouched pages are left free in front of it.  When the block is freed they are joined, and the whole is no longer zero. */
+    for (size_t align = MB; align >= 32 * KB; align /= 2) {       /* (the largest first: later rounds find the pages already used) */
+        void *hold = km_malloc(40 * KB);
+        unsigned char *p = km_aligned_alloc(align, 64 * KB);
+        CHECK(hold && p);
+        memset(p, 0xEE, 64 * KB);
+        km_free(p);
+        HEAP_OK();
+        p = km_calloc(1, MB);
+        CHECK(p && all_zero(p, MB));
+        memset(p, 0xEE, MB);
+        km_free(p);
+        km_free(hold);
+        HEAP_OK();
+    }
 }
 
 static void a_loop_does_not_grow_the_heap(void) {
@@ -245,6 +286,7 @@ static void overflow_into_a_free_neighbour(void) {
 }
 
 int main(void) {
+    RUN(a_free_span_joined_to_a_used_one_is_not_taken_for_zero);     /* (first, while there is memory nobody has touched) */
     RUN(size_classes_round_up_and_waste_little);
     RUN(memory_is_aligned_big_enough_and_writable);
     RUN(malloc_of_zero_gives_distinct_pointers);
@@ -252,6 +294,7 @@ int main(void) {
     RUN(impossible_sizes_fail_with_enomem);
     RUN(realloc_keeps_the_contents_through_every_size);
     RUN(a_large_block_grows_and_shrinks_in_place);
+    RUN(a_huge_block_grows_and_shrinks_without_losing_a_byte);
     RUN(every_alignment_is_honoured);
     RUN(free_leaves_errno_alone);
     RUN(memory_goes_back_to_the_system);

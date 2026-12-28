@@ -24,6 +24,7 @@
 #include "kmalloc.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -137,6 +138,8 @@ static pthread_key_t cache_key;
 #define NUM_SEG_BITS ((size_t)1 << (ADDRESS_BITS - SEG_SHIFT))
 static _Atomic uint64_t seg_known[NUM_SEG_BITS / 64];       /* a segment (or huge allocation) of ours starts here */
 static _Atomic uint64_t seg_behind[NUM_SEG_BITS / 64];      /* user memory of a huge allocation starts here; its head is one segment lower */
+
+static void print_stats_to(int fd);
 
 /* ------------------------------------------------------------------------------------------------------------------------------ errors */
 
@@ -501,6 +504,7 @@ static void central_give(unsigned c, object_t **list, unsigned n) {
 #if defined(__APPLE__)
 static inline cache_t *cache_get(void) { return likely(atomic_load_explicit(&initialized, memory_order_acquire)) ? pthread_getspecific(cache_key) : NULL; }
 static void cache_set(cache_t *t) { pthread_setspecific(cache_key, t); }
+static void cache_set_dead(void) { pthread_setspecific(cache_key, CACHE_DEAD); }
 #else
 static __thread cache_t *this_cache __attribute__((tls_model("initial-exec")));
 static inline cache_t *cache_get(void) { return this_cache; }
@@ -508,6 +512,7 @@ static void cache_set(cache_t *t) {
     this_cache = t;
     pthread_setspecific(cache_key, t);  /* (only so that cache_destroy is called when the thread ends) */
 }
+static void cache_set_dead(void) { this_cache = CACHE_DEAD; }
 #endif
 
 static void cache_flush(cache_t *t) {
@@ -528,7 +533,7 @@ static void cache_destroy(void *arg) {
         heap.stats.threads--;
         pthread_mutex_unlock(&heap.lock);
     }
-    cache_set(CACHE_DEAD);              /* other destructors may still allocate and free */
+    cache_set_dead();                   /* other destructors may still allocate and free */
 }
 
 static void before_fork(void) {
@@ -544,7 +549,12 @@ static void after_fork_child(void) {
     for (unsigned c = 0; c < NUM_CLASSES; c++) pthread_mutex_init(&central[c].lock, NULL);
 }
 
-static void print_stats_at_exit(void) { km_print_stats(); }
+static char stats_file[256];
+static void print_stats_at_exit(void) {
+    int fd = stats_file[0] ? open(stats_file, O_WRONLY | O_CREAT | O_APPEND, 0600) : 2;
+    if (fd >= 0) print_stats_to(fd);
+    if (fd > 2) close(fd);
+}
 
 NOINLINE static void initialize(void) {
     pthread_mutex_lock(&init_lock);
@@ -576,7 +586,10 @@ __attribute__((constructor)) static void configure(void) {
     const char *v = getenv("KMALLOC_JUNK");
     opt_junk = v && *v == '1';
     v = getenv("KMALLOC_STATS");
-    if (v && *v == '1') atexit(print_stats_at_exit);
+    if (v && *v && strlen(v) < sizeof stats_file) {         /* "1": to standard error; anything else is the name of a file to add a line to */
+        if (strcmp(v, "1") != 0) strcpy(stats_file, v);
+        atexit(print_stats_at_exit);
+    }
 }
 
 /* The calling thread has no cache yet: make one.  NULL if it is ending or there is no memory. */
@@ -733,7 +746,7 @@ static void huge_free(segment_t *h) {
     munmap(h, total);
 }
 
-/* Change the size of a huge allocation without copying: cut the end off, or (Linux) let the kernel move the pages.  NULL if that cannot be done. */
+/* Change the size of a huge allocation without copying: cut the end off, map more behind it, or (Linux) let the kernel move the pages.  NULL if that cannot be done. */
 static void *huge_resize(segment_t *h, size_t size) {
     size_t old = h->huge_size, offset = h->huge_offset;
     if (size > PTRDIFF_MAX - offset - os_page) return NULL;
@@ -775,7 +788,18 @@ static void *huge_resize(segment_t *h, size_t size) {
     bit_set(seg_known, moved);
     return (char *)moved + offset;
 #else
-    return NULL;
+    /* Ask for the addresses right behind it.  Without MAP_FIXED this is a wish: if they are taken the kernel answers with others, and we decline. */
+    char *end = (char *)h + old, *more = mmap(end, total - old, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (more == MAP_FAILED) return NULL;
+    if (more != end) {
+        munmap(more, total - old);
+        return NULL;
+    }
+    h->huge_size = total;
+    pthread_mutex_lock(&heap.lock);
+    account_map(total - old);
+    pthread_mutex_unlock(&heap.lock);
+    return (char *)h + offset;
 #endif
 }
 
@@ -1004,14 +1028,16 @@ km_stats_t km_stats(void) {
     return s;
 }
 
-void km_print_stats(void) {
+static void print_stats_to(int fd) {
     km_stats_t s = km_stats();
     char line[256];
     int n = snprintf(line, sizeof line, "kmalloc: %zu KiB mapped (peak %zu KiB), %zu segments, %zu huge, %zu pages used, %zu free (%zu dirty), %zu thread caches\n",
                      s.mapped / 1024, s.peak_mapped / 1024, s.segments, s.huge, s.pages_used, s.pages_free, s.pages_dirty, s.threads);
-    ssize_t ignored = write(2, line, n > 0 ? (size_t)n : 0);
+    ssize_t ignored = write(fd, line, n > 0 ? (size_t)n : 0);
     (void)ignored;
 }
+
+void km_print_stats(void) { print_stats_to(2); }
 
 #define CHECK(cond, what) \
     do {                  \
