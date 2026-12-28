@@ -62,8 +62,8 @@ This finds many mistakes, not all: see the limits below, and use AddressSanitize
 * **AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer** on all of the tests.
 * **The tests themselves** ([`tests/mutants.py`](tests/mutants.py)).  30 bugs are put into the allocator, one at a time, and the tests must notice each: a lock left held in a forked child,
   a neighbour not joined, `errno` changed, a page wrongly believed to be zero.
-* CI runs the tests on x86-64 and ARM Linux with glibc and on Alpine with musl.  On macOS they pass on an Intel Mac; the CI job for an ARM Mac (whose pages are
-  16 KiB, not 4) is set up but has not completed yet, so **ARM Macs are untested**.
+* CI runs the tests on x86-64 and ARM Linux with glibc, on Alpine with musl, and on an ARM Mac (whose pages are 16 KiB, not 4); they were also run on an Intel Mac.
+  Replacing the allocator of finished programs was tried on Linux (x86-64) and on the Intel Mac only.
 
 ### What the checks found
 
